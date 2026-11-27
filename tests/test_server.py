@@ -30,9 +30,9 @@ class TestMetaAdsSentinelMCP(unittest.TestCase):
         self.assertEqual(account_id, "act_1234567890")
         self.assertEqual(version, "v21.0")
 
-    def test_get_meta_config_missing_raises_value_error(self):
+    def test_get_meta_config_missing_raises_config_error(self):
         with patch.dict("os.environ", {}, clear=True):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(server.ConfigError):
                 server.get_meta_config()
 
     @patch("urllib.request.urlopen")
@@ -138,6 +138,49 @@ class TestMetaAdsSentinelMCP(unittest.TestCase):
             self.assertIn("Invalid OAuth token", res)
         finally:
             http_err.close()
+
+
+    @patch("time.sleep")
+    @patch("urllib.request.urlopen")
+    def test_transient_429_is_retried_then_succeeds(self, mock_urlopen, mock_sleep):
+        err_body = json.dumps({"error": {"message": "Too many calls", "code": 4}}).encode("utf-8")
+        http_err = urllib.error.HTTPError(
+            url="https://graph.facebook.com/v21.0/act_1234567890/campaigns",
+            code=429,
+            msg="Too Many Requests",
+            hdrs=None,
+            fp=io.BytesIO(err_body),
+        )
+        ok_resp = MagicMock()
+        ok_resp.read.return_value = json.dumps({"data": [{"campaign_name": "MOFU"}]}).encode("utf-8")
+        ok_resp.__enter__.return_value = ok_resp
+        mock_urlopen.side_effect = [http_err, ok_resp]
+        try:
+            res = server.meta_api_request("act_1234567890/campaigns")
+            self.assertEqual(res, {"data": [{"campaign_name": "MOFU"}]})
+            self.assertEqual(mock_sleep.call_count, 1)
+        finally:
+            http_err.close()
+
+    @patch("time.sleep")
+    @patch("urllib.request.urlopen")
+    def test_client_error_is_not_retried(self, mock_urlopen, mock_sleep):
+        err_body = json.dumps({"error": {"message": "Invalid token", "code": 190}}).encode("utf-8")
+        http_err = urllib.error.HTTPError(
+            url="https://graph.facebook.com/v21.0/act_1234567890/campaigns",
+            code=400,
+            msg="Bad Request",
+            hdrs=None,
+            fp=io.BytesIO(err_body),
+        )
+        mock_urlopen.side_effect = http_err
+        try:
+            res = server.meta_api_request("act_1234567890/campaigns")
+            self.assertIn("Invalid token", res["error"])
+            self.assertEqual(mock_sleep.call_count, 0)
+        finally:
+            http_err.close()
+
 
 if __name__ == "__main__":
 

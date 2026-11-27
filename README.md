@@ -51,5 +51,13 @@ python3 -m unittest discover -s tests -v
 
 ---
 
+## 🔁 Reliability
+- Transient Meta failures (HTTP 429/500/502/503/504) retried up to 3 times; `Retry-After` honoured when present.
+- Permanent errors (400/401/403 and friends) surface immediately as `Meta API Error: ...` with the Meta error code.
+- `META_AD_ACCOUNT_ID` may omit the `act_` prefix; missing config raises `ConfigError`.
+
+---
+
+
 ## 📄 License
 MIT License - Copyright (c) 2026 Fajar Indra Pradipta Gajah.

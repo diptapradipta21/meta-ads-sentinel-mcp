@@ -23,33 +23,10 @@ if not logger.handlers:
     logger.addHandler(handler)
 
 
-class MetaAPIError(Exception):
-    """Raised when Meta API call fails."""
-    pass
-
 
 class ConfigError(Exception):
     """Raised when environment config is invalid."""
     pass
-
-
-def retry_on_error(max_retries: int = 3, backoff_factor: float = 1.5) -> Any:
-    """Decorator: retry on transient HTTP errors (429, 500, 503)."""
-    def decorator(fn):
-        def wrapper(*args, **kwargs):
-            for attempt in range(max_retries):
-                try:
-                    return fn(*args, **kwargs)
-                except urllib.error.HTTPError as e:
-                    if e.code not in {429, 500, 503}:
-                        raise
-                    if attempt == max_retries - 1:
-                        raise
-                    wait_time = backoff_factor ** attempt
-                    logger.warning(f"Transient HTTP {e.code}, retry {attempt+1}/{max_retries} in {wait_time}s")
-                    time.sleep(wait_time)
-        return wrapper
-    return decorator
 
 try:
     from mcp.server.mcpserver import MCPServer
@@ -102,9 +79,25 @@ def _parse_http_error(exc: urllib.error.HTTPError) -> str:
         return f"HTTP {exc.code}: {raw or exc.reason}"
 
 
-@retry_on_error(max_retries=3, backoff_factor=1.5)
-def meta_api_request(endpoint: str, params: Optional[Dict[str, Any]] = None, method: str = "GET") -> Dict[str, Any]:
-    """Execute a Meta Graph API request. Returns {error: str} on failure."""
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+def _retry_delay(exc: urllib.error.HTTPError, attempt: int, backoff_factor: float = 1.5) -> float:
+    """Prefer Meta/HTTP Retry-After header, else exponential backoff."""
+    header = exc.headers.get("Retry-After") if exc.headers else None
+    if header:
+        try:
+            return max(0.0, float(header))
+        except ValueError:
+            pass
+    return backoff_factor ** (attempt - 1)
+
+
+def meta_api_request(endpoint: str, params: Optional[Dict[str, Any]] = None, method: str = "GET", max_retries: int = 3) -> Dict[str, Any]:
+    """Execute a Meta Graph API request, retrying transient 429/5xx failures.
+
+    Honours Retry-After when Meta sends it. Returns {error: str} on failure.
+    """
     access_token, _, api_version = get_meta_config()
     query_params = dict(params or {})
     query_params["access_token"] = access_token
@@ -114,20 +107,26 @@ def meta_api_request(endpoint: str, params: Optional[Dict[str, Any]] = None, met
     req = urllib.request.Request(url, headers={"User-Agent": "Claude-Meta-Sentinel"}, method=method)
     logger.debug(f"Meta API {method} {endpoint}")
     start = time.perf_counter()
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
-            elapsed = time.perf_counter() - start
-            logger.debug(f"Meta API {endpoint} completed in {elapsed:.2f}s")
-            return result
-    except urllib.error.HTTPError as e:
-        error_msg = _parse_http_error(e)
-        logger.error(f"Meta API {endpoint} failed: {error_msg}")
-        raise MetaAPIError(error_msg)
-    except Exception as e:
-        error_msg = f"Network/JSON error: {str(e)}"
-        logger.error(f"Meta API {endpoint} failed: {error_msg}")
-        raise MetaAPIError(error_msg)
+    for attempt in range(1, max_retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+                elapsed = time.perf_counter() - start
+                logger.debug(f"Meta API {endpoint} completed in {elapsed:.2f}s")
+                return result
+        except urllib.error.HTTPError as e:
+            error_msg = _parse_http_error(e)
+            if e.code not in RETRYABLE_STATUS or attempt == max_retries:
+                logger.error(f"Meta API {endpoint} failed: {error_msg}")
+                return {"error": error_msg}
+            wait_time = _retry_delay(e, attempt)
+            logger.warning(f"Transient HTTP {e.code}, retry {attempt}/{max_retries} in {wait_time}s")
+            time.sleep(wait_time)
+        except Exception as e:
+            error_msg = f"Network/JSON error: {str(e)}"
+            logger.error(f"Meta API {endpoint} failed: {error_msg}")
+            return {"error": error_msg}
+    return {"error": "Exhausted retries"}
 
 
 def _validate_adset_id(adset_id: str) -> Optional[str]:
@@ -171,82 +170,6 @@ def _update_adset(adset_id: str, fields: Dict[str, Any], success_msg: str, actio
         error_msg = f"Network/JSON error: {str(e)}"
         logger.error(f"Adset {cleaned_id} {action_label} failed: {error_msg}")
         return f"Failed to {action_label}: {error_msg}."
-
-VALID_INSIGHT_LEVELS = {"account", "campaign", "adset", "ad"}
-
-
-def get_meta_config() -> Tuple[str, str, str]:
-    access_token = os.environ.get("META_ACCESS_TOKEN", "")
-    ad_account_id = os.environ.get("META_AD_ACCOUNT_ID", "")
-    api_version = os.environ.get("META_API_VERSION", "v21.0")
-    if not access_token or not ad_account_id:
-        raise ValueError("Missing META_ACCESS_TOKEN or META_AD_ACCOUNT_ID environment variables.")
-    if not ad_account_id.startswith("act_"):
-        ad_account_id = f"act_{ad_account_id}"
-    return access_token, ad_account_id, api_version
-
-
-def _parse_http_error(exc: urllib.error.HTTPError) -> str:
-    raw = exc.read().decode("utf-8", errors="ignore")
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, dict) and "error" in parsed:
-            err_obj = parsed["error"]
-            if isinstance(err_obj, dict):
-                msg = err_obj.get("message") or raw
-                code = err_obj.get("code")
-                return f"HTTP {exc.code} (Meta code {code}): {msg}" if code else f"HTTP {exc.code}: {msg}"
-        return f"HTTP {exc.code}: {raw}"
-    except Exception:
-        return f"HTTP {exc.code}: {raw or exc.reason}"
-
-
-def meta_api_request(endpoint: str, params: Optional[Dict[str, Any]] = None, method: str = "GET") -> Dict[str, Any]:
-    access_token, _, api_version = get_meta_config()
-    query_params = dict(params or {})
-    query_params["access_token"] = access_token
-    query_str = urllib.parse.urlencode(query_params)
-
-    url = f"https://graph.facebook.com/{api_version}/{endpoint}?{query_str}"
-    req = urllib.request.Request(url, headers={"User-Agent": "Claude-Meta-Sentinel"}, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        return {"error": _parse_http_error(e)}
-    except Exception as e:
-        return {"error": str(e)}
-
-
-def _validate_adset_id(adset_id: str) -> Optional[str]:
-    cleaned = (adset_id or "").strip()
-    if not cleaned or not cleaned.isdigit():
-        return None
-    return cleaned
-
-
-def _update_adset(adset_id: str, fields: Dict[str, Any], success_msg: str, action_label: str) -> str:
-    cleaned_id = _validate_adset_id(adset_id)
-    if not cleaned_id:
-        return f"Failed to {action_label}: adset_id must be a non-empty numeric ID."
-
-    token, _, api_version = get_meta_config()
-    url = f"https://graph.facebook.com/{api_version}/{cleaned_id}"
-    payload_dict = dict(fields)
-    payload_dict["access_token"] = token
-    payload = urllib.parse.urlencode(payload_dict).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, headers={"User-Agent": "Claude-Meta-Sentinel"}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if data.get("success"):
-                return success_msg
-            return f"Update returned: {data}"
-    except urllib.error.HTTPError as e:
-        return f"Failed to {action_label}: {_parse_http_error(e)}"
-    except Exception as e:
-        return f"Failed to {action_label}: {e}"
-
 
 @app.tool()
 def get_campaign_insights(date_preset: str = "last_7d", level: str = "campaign") -> str:
