@@ -44,6 +44,20 @@
 
 ---
 
+## 🖥️ Diagnostic CLI
+
+```bash
+python3 server.py --check                              # verify credentials and account status
+python3 server.py --insights --level adset --date-preset last_30d
+python3 server.py --list-adsets --json
+python3 server.py --version
+```
+
+`--level` accepts `account`, `campaign`, `adset`, or `ad`; invalid values exit with code 2. `--date-preset` forwards any Meta preset such as today, yesterday, last_7d, or last_30d.
+
+---
+
+
 ## 🧪 Running Tests
 ```bash
 python3 -m unittest discover -s tests -v

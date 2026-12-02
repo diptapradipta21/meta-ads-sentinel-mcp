@@ -47,6 +47,9 @@ except ImportError:
 
     app = DummyMCPServer("meta-ads-sentinel-mcp")
 
+__version__ = "1.2.0"
+
+
 VALID_INSIGHT_LEVELS = {"account", "campaign", "adset", "ad"}
 
 
@@ -286,8 +289,11 @@ def main() -> None:
     import argparse
     import sys
     parser = argparse.ArgumentParser(description="meta-ads-sentinel-mcp MCP Server & Diagnostic CLI")
+    parser.add_argument("--version", action="version", version=f"meta-ads-sentinel-mcp {__version__}")
     parser.add_argument("--check", action="store_true", help="Verify Meta API credentials and ad account status")
-    parser.add_argument("--insights", action="store_true", help="Fetch 7-day campaign level performance summary")
+    parser.add_argument("--insights", action="store_true", help="Fetch performance summary for the requested level and date preset")
+    parser.add_argument("--level", choices=sorted(VALID_INSIGHT_LEVELS), default="campaign", help="Insights aggregation level (default: campaign)")
+    parser.add_argument("--date-preset", default="last_7d", help="Meta date preset, e.g. today, yesterday, last_7d, last_30d (default: last_7d)")
     parser.add_argument("--list-adsets", action="store_true", help="Fetch active adsets health status")
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON format")
     args = parser.parse_args()
@@ -303,7 +309,7 @@ def main() -> None:
         sys.exit(0 if ok else 1)
 
     if args.insights:
-        res = get_campaign_insights(date_preset="last_7d", level="campaign")
+        res = get_campaign_insights(date_preset=args.date_preset, level=args.level)
         print(res)
         sys.exit(0)
 
