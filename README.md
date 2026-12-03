@@ -53,7 +53,7 @@ python3 server.py --list-adsets --json
 python3 server.py --version
 ```
 
-`--level` accepts `account`, `campaign`, `adset`, or `ad`; invalid values exit with code 2. `--date-preset` forwards any Meta preset such as today, yesterday, last_7d, or last_30d.
+`--level` accepts `account`, `campaign`, `adset`, or `ad`; invalid values exit with code 2. `--date-preset` forwards any Meta preset such as today, yesterday, last_7d, or last_30d. A missing `META_ACCESS_TOKEN` or `META_AD_ACCOUNT_ID` also exits with code 2 and a one-line message (no traceback).
 
 ---
 
